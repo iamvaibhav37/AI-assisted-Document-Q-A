@@ -1,0 +1,194 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RAG Document QnA</title>
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; margin: 24px; max-width: 1100px; color: #1f2937; }
+    h1 { margin-bottom: 4px; }
+    .muted { color: #6b7280; font-size: 14px; }
+    .row { display: flex; gap: 24px; align-items: flex-start; }
+    .col { flex: 1; min-width: 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-bottom: 16px; background: #fff; }
+    label { display:block; font-weight: 600; margin-bottom: 6px; }
+    input[type="text"], textarea, select { width: 100%; padding: 10px; border: 1px solid #d1d5db; border-radius: 8px; box-sizing: border-box; }
+    textarea { min-height: 90px; resize: vertical; }
+    button { padding: 10px 14px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; font-weight: 600; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    .status { margin-top: 8px; font-size: 14px; }
+    .answer { white-space: pre-wrap; line-height: 1.5; }
+    .confidence { font-weight: 700; margin-bottom: 8px; }
+    .pill { display:inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background:#eef2ff; color:#3730a3; margin-left:8px; }
+    .citation { border-top: 1px solid #eee; padding: 10px 0; }
+    .citation:first-child { border-top: 0; }
+    .citation .meta { font-size: 12px; color: #6b7280; margin-bottom: 4px; }
+    .snippet { font-size: 14px; color: #374151; white-space: pre-wrap; }
+    .error { color: #b91c1c; }
+    .small { font-size: 12px; color: #6b7280; }
+    code { background:#f3f4f6; padding:1px 4px; border-radius:4px; }
+  </style>
+</head>
+<body>
+  <h1>RAG Document QnA</h1>
+  <div class="muted">Upload a text PDF, ask questions, get grounded answers with citations.</div>
+  <div style="height:16px"></div>
+
+  <div class="row">
+    <div class="col">
+      <div class="card">
+        <label>1. Upload PDF</label>
+        <input id="pdfFile" type="file" accept="application/pdf" />
+        <div style="height:10px"></div>
+        <button id="uploadBtn">Upload & Index</button>
+        <div id="uploadStatus" class="status muted"></div>
+      </div>
+
+      <div class="card">
+        <label>2. Select document</label>
+        <select id="docSelect"></select>
+        <div id="docMeta" class="small" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <label>3. Ask a question</label>
+        <textarea id="question" placeholder="e.g. What is the main conclusion of the document?"></textarea>
+        <div style="height:10px"></div>
+        <button id="askBtn">Ask</button>
+        <div id="askStatus" class="status muted"></div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card">
+        <label>Answer <span id="confPill" class="pill" style="display:none"></span></label>
+        <div id="answer" class="answer muted">No answer yet.</div>
+      </div>
+      <div class="card">
+        <label>Citations</label>
+        <div id="citations" class="muted">No citations yet.</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const api = (p) => '/api' + p;
+const docSelect = document.getElementById('docSelect');
+const uploadStatus = document.getElementById('uploadStatus');
+const askStatus = document.getElementById('askStatus');
+const answerEl = document.getElementById('answer');
+const citationsEl = document.getElementById('citations');
+const confPill = document.getElementById('confPill');
+
+async function loadDocs() {
+  const res = await fetch(api('/documents'));
+  const docs = await res.json();
+  docSelect.innerHTML = '';
+  if (!docs.length) {
+    const opt = document.createElement('option');
+    opt.value = ''; opt.textContent = 'No documents uploaded';
+    docSelect.appendChild(opt);
+    return;
+  }
+  for (const d of docs) {
+    const opt = document.createElement('option');
+    opt.value = d.id;
+    opt.textContent = `${d.name} [${d.status}]`;
+    docSelect.appendChild(opt);
+  }
+  updateDocMeta();
+}
+
+function updateDocMeta() {
+  const opt = docSelect.options[docSelect.selectedIndex];
+  document.getElementById('docMeta').textContent = opt && opt.value ? `Document ID: ${opt.value}` : '';
+}
+docSelect.addEventListener('change', updateDocMeta);
+
+async function pollStatus(docId) {
+  for (let i = 0; i < 120; i++) {
+    const res = await fetch(api(`/documents/${docId}/status`));
+    const s = await res.json();
+    uploadStatus.textContent = `Status: ${s.status} | pages: ${s.page_count} | chunks: ${s.chunk_count}${s.error ? ' | error: ' + s.error : ''}`;
+    if (s.status === 'done' || s.status === 'failed') {
+      await loadDocs();
+      docSelect.value = docId;
+      updateDocMeta();
+      return s;
+    }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  throw new Error('Timed out waiting for ingestion');
+}
+
+document.getElementById('uploadBtn').addEventListener('click', async () => {
+  const file = document.getElementById('pdfFile').files[0];
+  if (!file) { uploadStatus.textContent = 'Choose a PDF first.'; return; }
+  uploadStatus.className = 'status muted';
+  uploadStatus.textContent = 'Uploading...';
+  const fd = new FormData();
+  fd.append('file', file);
+  try {
+    const res = await fetch(api('/documents'), { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Upload failed');
+    uploadStatus.textContent = data.duplicate ? 'Duplicate document found. Checking status...' : 'Uploaded. Indexing...';
+    await pollStatus(data.document.id);
+  } catch (e) {
+    uploadStatus.className = 'status error';
+    uploadStatus.textContent = e.message;
+  }
+});
+
+function renderCitations(citations) {
+  if (!citations || !citations.length) {
+    citationsEl.innerHTML = '<span class="muted">No citations returned.</span>';
+    return;
+  }
+  citationsEl.innerHTML = '';
+  for (const c of citations) {
+    const div = document.createElement('div');
+    div.className = 'citation';
+    div.innerHTML = `
+      <div class="meta"><strong>${c.source_id}</strong> &middot; ${c.document_name} &middot; pages ${c.page_start}-${c.page_end} &middot; score ${c.score}
+        &middot; <code>${c.chunk_id.slice(0,8)}</code></div>
+      <div class="snippet"></div>`;
+    div.querySelector('.snippet').textContent = c.snippet;
+    citationsEl.appendChild(div);
+  }
+}
+
+document.getElementById('askBtn').addEventListener('click', async () => {
+  const document_id = docSelect.value;
+  const question = document.getElementById('question').value.trim();
+  if (!document_id) { askStatus.textContent = 'Select a document first.'; return; }
+  if (!question) { askStatus.textContent = 'Enter a question.'; return; }
+  askStatus.className = 'status muted';
+  askStatus.textContent = 'Thinking...';
+  answerEl.textContent = '';
+  citationsEl.textContent = '';
+  confPill.style.display = 'none';
+  try {
+    const res = await fetch(api('/query'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ document_id, question })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Query failed');
+    answerEl.textContent = data.answer;
+    answerEl.className = 'answer';
+    confPill.style.display = 'inline-block';
+    confPill.textContent = `confidence: ${Number(data.confidence).toFixed(2)}`;
+    renderCitations(data.citations);
+    askStatus.textContent = `Retrieved ${data.retrieved.length} chunks.`;
+  } catch (e) {
+    askStatus.className = 'status error';
+    askStatus.textContent = e.message;
+  }
+});
+
+loadDocs().catch(e => { uploadStatus.textContent = 'Could not load documents: ' + e.message; });
+</script>
+</body>
+</html>

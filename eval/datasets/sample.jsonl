@@ -1,0 +1,2 @@
+﻿{"id":"sample-1","document_id":"REPLACE_WITH_DOC_ID","question":"What is this document about?","gold_answer":"","answerable":true}
+{"id":"sample-2","document_id":"REPLACE_WITH_DOC_ID","question":"What is the capital of Mars?","gold_answer":"","answerable":false}
